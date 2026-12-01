@@ -10,6 +10,7 @@
   "scripts": {
     "dev:api": "npm --workspace apps/backend-api run dev",
     "start:api": "npm --workspace apps/backend-api start",
+    "start": "npm run start:api",
     "dev:dashboard": "npm --workspace apps/dashboard run dev",
     "test:rpg": "npm --workspace apps/rpg-engine test",
     "test": "npm run test:rpg",
