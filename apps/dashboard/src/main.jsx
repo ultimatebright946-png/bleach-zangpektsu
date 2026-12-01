@@ -1,5 +1,6 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
+
 import {
   ShieldCheck,
   Users,
@@ -12,15 +13,19 @@ import {
   Bell,
   ChevronRight,
   Server,
-  RefreshCw
+  RefreshCw,
+  LogOut
 } from 'lucide-react';
 
+import CreatorLogin from './CreatorLogin';
 import './style.css';
 
 const API_URL = (
   import.meta.env.VITE_API_URL ||
   'https://bleach-zangpektsu.onrender.com'
 ).replace(/\/+$/, '');
+
+const TOKEN_KEY = 'byroxia_creator_token';
 
 const nav = [
   ['Overview', Activity],
@@ -61,6 +66,10 @@ const cards = [
 ];
 
 function App() {
+  const [authenticated, setAuthenticated] = React.useState(false);
+  const [authChecking, setAuthChecking] = React.useState(true);
+  const [creator, setCreator] = React.useState(null);
+
   const [active, setActive] = React.useState('Overview');
 
   const [apiStatus, setApiStatus] = React.useState({
@@ -70,6 +79,84 @@ function App() {
 
   const [apiInfo, setApiInfo] = React.useState(null);
 
+  // Verify the saved Creator session when the dashboard opens.
+  React.useEffect(() => {
+    let cancelled = false;
+
+    async function verifySession() {
+      const token = sessionStorage.getItem(TOKEN_KEY);
+
+      if (!token) {
+        if (!cancelled) {
+          setAuthenticated(false);
+          setAuthChecking(false);
+        }
+
+        return;
+      }
+
+      try {
+        const response = await fetch(`${API_URL}/admin/auth/me`, {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: 'application/json'
+          }
+        });
+
+        const data = await response.json();
+
+        if (!response.ok || !data.authenticated) {
+          throw new Error('Session expired');
+        }
+
+        if (!cancelled) {
+          setCreator(data.creator || null);
+          setAuthenticated(true);
+        }
+      } catch (error) {
+        console.warn('Creator session verification failed:', error);
+
+        sessionStorage.removeItem(TOKEN_KEY);
+
+        if (!cancelled) {
+          setAuthenticated(false);
+          setCreator(null);
+        }
+      } finally {
+        if (!cancelled) {
+          setAuthChecking(false);
+        }
+      }
+    }
+
+    verifySession();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Called by CreatorLogin after successful authentication.
+  function handleLogin(creatorData) {
+    setCreator(creatorData || {
+      role: 'creator',
+      name: 'Byroxia Creator'
+    });
+
+    setAuthenticated(true);
+  }
+
+  // End the current Creator session.
+  function handleLogout() {
+    sessionStorage.removeItem(TOKEN_KEY);
+
+    setAuthenticated(false);
+    setCreator(null);
+    setActive('Overview');
+  }
+
+  // Backend health check.
   const checkAPI = React.useCallback(async () => {
     setApiStatus({
       state: 'checking',
@@ -85,13 +172,17 @@ function App() {
       });
 
       if (!response.ok) {
-        throw new Error(`Backend returned HTTP ${response.status}`);
+        throw new Error(
+          `Backend returned HTTP ${response.status}`
+        );
       }
 
       const data = await response.json();
 
       if (data.ok !== true) {
-        throw new Error('Backend health check did not confirm success');
+        throw new Error(
+          'Backend health check did not confirm success'
+        );
       }
 
       setApiInfo(data);
@@ -114,13 +205,40 @@ function App() {
   }, []);
 
   React.useEffect(() => {
+    if (!authenticated) return;
+
     checkAPI();
 
-    // Check the backend again every 60 seconds.
     const timer = setInterval(checkAPI, 60000);
 
     return () => clearInterval(timer);
-  }, [checkAPI]);
+  }, [authenticated, checkAPI]);
+
+  // Session verification screen.
+  if (authChecking) {
+    return (
+      <div className="creator-login">
+        <div className="creator-login-card">
+          <div className="creator-login-logo">B</div>
+
+          <p className="creator-login-label">
+            BYROXIA TECHNOLOGY
+          </p>
+
+          <h1>Checking access</h1>
+
+          <p className="creator-login-description">
+            Verifying your Creator session...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  // Do not render the dashboard without authentication.
+  if (!authenticated) {
+    return <CreatorLogin onLogin={handleLogin} />;
+  }
 
   return (
     <div className="layout">
@@ -142,7 +260,9 @@ function App() {
         {nav.map(([name, Icon]) => (
           <button
             key={name}
-            className={`nav ${active === name ? 'selected' : ''}`}
+            className={`nav ${
+              active === name ? 'selected' : ''
+            }`}
             onClick={() => setActive(name)}
           >
             <Icon size={17} />
@@ -157,9 +277,18 @@ function App() {
           <div className="avatar">C</div>
 
           <div>
-            <b>The Creator</b>
-            <small>Creator interface</small>
+            <b>{creator?.name || 'The Creator'}</b>
+            <small>Authenticated Creator</small>
           </div>
+
+          <button
+            className="iconbtn"
+            onClick={handleLogout}
+            title="Logout"
+            aria-label="Logout"
+          >
+            <LogOut size={17} />
+          </button>
         </div>
       </aside>
 
@@ -178,32 +307,39 @@ function App() {
               <Bell size={18} />
             </button>
 
-            <span className="pill">CONTROL PANEL</span>
+            <span className="pill">CREATOR CONTROL</span>
           </div>
         </header>
 
         <section className="welcome">
           <div>
-            <div className="eyebrow">BYROXIA TECHNOLOGY</div>
+            <div className="eyebrow">
+              BYROXIA TECHNOLOGY
+            </div>
 
             <h1>
-              {active === 'Overview' ? 'Command center' : active}
+              {active === 'Overview'
+                ? 'Command center'
+                : active}
             </h1>
 
             <p>
-              Manage the ecosystem with verified roles, scoped
-              permissions, and traceable actions.
+              Manage the ecosystem with verified roles,
+              scoped permissions, and traceable actions.
             </p>
           </div>
 
           <div className="secure">
             <ShieldCheck size={18} />
-            Dashboard interface
+            Creator authenticated
           </div>
         </section>
 
         {/* Backend connection status */}
-        <section className="panel" style={{ marginBottom: '24px' }}>
+        <section
+          className="panel"
+          style={{ marginBottom: '24px' }}
+        >
           <div className="panelhead">
             <div>
               <h2>
@@ -215,6 +351,7 @@ function App() {
                     verticalAlign: 'middle'
                   }}
                 />
+
                 Backend connection
               </h2>
 
@@ -275,6 +412,7 @@ function App() {
           {apiInfo && (
             <div className="role">
               <span>Service</span>
+
               <span className="scope">
                 {apiInfo.service || 'Byroxia API'}
               </span>
@@ -282,19 +420,22 @@ function App() {
           )}
         </section>
 
+        {/* Dashboard overview cards */}
         <section className="cards">
-          {cards.map(({ label, value, note, icon: Icon }) => (
-            <article className="card" key={label}>
-              <div className="cardtop">
-                <span>{label}</span>
-                <Icon size={19} />
-              </div>
+          {cards.map(
+            ({ label, value, note, icon: Icon }) => (
+              <article className="card" key={label}>
+                <div className="cardtop">
+                  <span>{label}</span>
+                  <Icon size={19} />
+                </div>
 
-              <strong>{value}</strong>
+                <strong>{value}</strong>
 
-              <small>{note}</small>
-            </article>
-          ))}
+                <small>{note}</small>
+              </article>
+            )
+          )}
         </section>
 
         <section className="grid">
@@ -353,11 +494,16 @@ function App() {
 
         <footer>
           BYROXIA × THE NARRATOR
-          <span>Backend connection enabled · Phase 4</span>
+
+          <span>
+            Creator authenticated · Backend connection enabled
+          </span>
         </footer>
       </main>
     </div>
   );
 }
 
-createRoot(document.getElementById('root')).render(<App />);
+createRoot(document.getElementById('root')).render(
+  <App />
+);
