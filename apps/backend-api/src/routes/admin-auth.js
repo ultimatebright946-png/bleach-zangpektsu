@@ -165,5 +165,5 @@ router.get('/me', authenticateCreator, (req, res) => {
   });
 });
 
-module.emodule.exports = router;
+module.exports = router;
 module.exports.authenticateCreator = authenticateCreator;
