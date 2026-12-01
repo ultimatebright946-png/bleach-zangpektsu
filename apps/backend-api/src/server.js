@@ -45,6 +45,7 @@ app.get('/health', (_req, res) => {
 app.use('/webhooks', require('./routes/webhook'));
 
 app.use(express.json({ limit: '32kb' }));
+app.use('/admin/auth', require('./routes/admin-auth'));
 
 // API routes
 app.use('/payments', require('./routes/payments'));
