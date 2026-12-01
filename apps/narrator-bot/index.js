@@ -987,3 +987,101 @@ async function startBot() {
 
 // yt-dlp and Deno are installed and verified by Docker.
 // Avoid racing music
+// requests with a boot-time self-update.
+
+process.on('uncaughtException', e => {
+  console.log('FATAL', e && e.stack || e);
+  process.exit(1);
+});
+
+process.on('unhandledRejection', e =>
+  console.log('UNHANDLED', e && e.message || e)
+);
+
+setInterval(() => {
+  if (STATE.connected) {
+    STATE.upAt = Date.now();
+  } else if (
+    Date.now() -
+    (STATE.upAt || (STATE.upAt = Date.now())) >
+    600000
+  ) {
+    console.log('WhatsApp has been offline for 10 minutes, restarting.');
+    process.exit(1);
+  }
+}, 30000).unref();
+
+setInterval(() => {
+  try {
+    if (!STATE.connected || !STATE.sock) return;
+
+    const gs = Object.keys(db.data.groups || {})
+      .filter(j =>
+        j.endsWith('@g.us') &&
+        db.data.groups[j].registered
+      );
+
+    const r = require('./lib/dungeons').tick(
+      gs,
+      j => (db.data.groups[j] && db.data.groups[j].name) || null
+    );
+
+    if (r) {
+      STATE.sock.sendMessage(r.jid, {
+        text: r.text
+      }).then(m => rec(r.jid, m)).catch(() => {});
+    }
+  } catch (e) {
+    console.log('DUNGEON TICK', e.message);
+  }
+}, 60000).unref();
+
+setInterval(() => {
+  try {
+    if (!STATE.connected || !STATE.sock) return;
+
+    ARCH.initiate(
+      Array.from(ARCH.state.active.keys())
+        .filter(j => j.endsWith('@g.us'))
+    ).forEach(o =>
+      STATE.sock.sendMessage(o.jid, {
+        text: o.text
+      }).then(r => rec(o.jid, r)).catch(() => {})
+    );
+  } catch (e) {}
+}, 10 * 60000).unref();
+
+setInterval(() => {
+  try {
+    if (!STATE.connected || !STATE.sock) return;
+
+    const gs = Object.keys(db.data.groups || {})
+      .filter(j =>
+        j.endsWith('@g.us') &&
+        db.data.groups[j].registered
+      );
+
+    (
+      require('./lib/extra').watTick(
+        gs,
+        j => (db.data.groups[j] && db.data.groups[j].name) || null
+      ) || []
+    ).forEach(o =>
+      STATE.sock.sendMessage(o.jid, {
+        text: o.text
+      }).then(m => rec(o.jid, m)).catch(() => {})
+    );
+  } catch (e) {
+    console.log('WAT TICK', e.message);
+  }
+}, 5 * 60000).unref();
+
+setTimeout(() =>
+  require('./lib/ai').selfTest().catch(() => {}),
+  4000
+);
+
+startBot().catch(e => {
+  console.log('START FAIL', e.message);
+  process.exit(1);
+});
