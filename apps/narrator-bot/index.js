@@ -1,5 +1,9 @@
-// Always run under the supervisor (auto-restart + Neon login/database backup).
-// The supervisor starts this file again as a child.
+// ============================================================
+// THE NARRATOR — BLEACH RPG WHATSAPP BOT
+// Main entry point
+// ============================================================
+
+// Always run under the supervisor.
 if (!process.env.MALFOY_CHILD && !process.env.MALFOY_NO_SUPERVISOR) {
   require('./start');
   return;
@@ -8,6 +12,7 @@ if (!process.env.MALFOY_CHILD && !process.env.MALFOY_NO_SUPERVISOR) {
 require('dotenv').config();
 
 const fs = require('fs');
+const path = require('path');
 const pino = require('pino');
 const QR = require('qrcode');
 const B = require('@whiskeysockets/baileys');
@@ -24,61 +29,127 @@ const {
 
 const db = require('./lib/db');
 
-// BYROXIA OTP WORKER
-// Looks for the real worker in the usual places. If it is not found the bot
-// still starts (WhatsApp, RPG, music, AI all keep working) and logs a warning;
-// website OTP delivery stays off until the file is present in the image.
-let startByroxiaOTPWorker = () => {};
-let stopByroxiaOTPWorker = () => {};
+const PREFIX = process.env.PREFIX || '.';
+const PORT = Number(process.env.PORT || 3000);
+
+const DATA_DIR = db.store.paths.DATA_DIR;
+const AUTH_DIR = path.join(DATA_DIR, 'auth');
+
+const OWNERS = (process.env.OWNER_NUMBER || '')
+  .split(',')
+  .map(s => s.replace(/[^0-9]/g, ''))
+  .filter(Boolean);
+
+fs.mkdirSync(AUTH_DIR, { recursive: true });
+
+// ============================================================
+// BYROXIA WHATSAPP OTP WORKER
+// ============================================================
+
+let startByroxiaOTPWorker = null;
+let stopByroxiaOTPWorker = null;
 let OTP_WORKER_LOADED = false;
 
-(function loadOtpWorker() {
+let otpWorkerStarted = false;
+
+function loadOtpWorker() {
   const candidates = [
-    './lib/byroxia-otp-worker',
-    './byroxia-otp-worker',
-    './lib/byroxia/otp-worker',
-    '../lib/byroxia-otp-worker',
-    '../../lib/byroxia-otp-worker'
+    path.join(__dirname, 'lib', 'byroxia-otp-worker.js'),
+    path.join(__dirname, 'byroxia-otp-worker.js'),
+    path.join(__dirname, 'lib', 'byroxia', 'otp-worker.js'),
+    path.resolve(__dirname, '../lib/byroxia-otp-worker.js'),
+    path.resolve(__dirname, '../../lib/byroxia-otp-worker.js'),
+    path.resolve(__dirname, '../../../lib/byroxia-otp-worker.js')
   ];
 
-  for (const c of candidates) {
-    let resolved;
+  for (const file of candidates) {
+    if (!fs.existsSync(file)) continue;
 
     try {
-      resolved = require.resolve(c);
-    } catch (e) {
-      continue;
-    }
-
-    try {
-      const w = require(resolved);
+      const worker = require(file);
 
       if (
-        w &&
-        typeof w.startByroxiaOTPWorker === 'function' &&
-        typeof w.stopByroxiaOTPWorker === 'function'
+        !worker ||
+        typeof worker.startByroxiaOTPWorker !== 'function' ||
+        typeof worker.stopByroxiaOTPWorker !== 'function'
       ) {
-        startByroxiaOTPWorker = w.startByroxiaOTPWorker;
-        stopByroxiaOTPWorker = w.stopByroxiaOTPWorker;
-        OTP_WORKER_LOADED = true;
-        console.log('[BYROXIA OTP] Worker loaded from ' + c);
-        return;
+        console.log(
+          '[BYROXIA OTP] Invalid worker exports:',
+          file
+        );
+        continue;
       }
 
-      console.log(
-        '[BYROXIA OTP] ' + c +
-        ' does not export startByroxiaOTPWorker/stopByroxiaOTPWorker'
-      );
+      startByroxiaOTPWorker = worker.startByroxiaOTPWorker;
+      stopByroxiaOTPWorker = worker.stopByroxiaOTPWorker;
+
+      OTP_WORKER_LOADED = true;
+
+      console.log('[BYROXIA OTP] Worker loaded:', file);
+
+      return true;
     } catch (e) {
-      console.log('[BYROXIA OTP] Failed to load ' + c + ': ' + e.message);
+      console.error(
+        '[BYROXIA OTP] Worker loading failed:',
+        e.message
+      );
     }
   }
 
-  console.log(
-    '[BYROXIA OTP] WARNING: byroxia-otp-worker.js not found in the image. ' +
-    'Website OTP delivery is DISABLED until it is added.'
+  console.warn(
+    '[BYROXIA OTP] Worker not found. Website OTP delivery is disabled.'
   );
-})();
+
+  return false;
+}
+
+loadOtpWorker();
+
+async function startOTPWorker(sock) {
+  if (!OTP_WORKER_LOADED || !startByroxiaOTPWorker) {
+    return false;
+  }
+
+  if (otpWorkerStarted) {
+    return true;
+  }
+
+  try {
+    await startByroxiaOTPWorker(sock);
+    otpWorkerStarted = true;
+
+    console.log('[BYROXIA OTP] Delivery worker started');
+
+    return true;
+  } catch (e) {
+    console.error(
+      '[BYROXIA OTP] Startup failed:',
+      e && e.stack || e
+    );
+
+    return false;
+  }
+}
+
+async function stopOTPWorker() {
+  if (!OTP_WORKER_LOADED || !stopByroxiaOTPWorker) {
+    return;
+  }
+
+  if (!otpWorkerStarted) return;
+
+  try {
+    await stopByroxiaOTPWorker();
+  } catch (e) {
+    console.error('[BYROXIA OTP] Stop failed:', e.message);
+  }
+
+  otpWorkerStarted = false;
+}
+
+// ============================================================
+// CORE MODULES
+// ============================================================
 
 const ROLES = require('./lib/roles');
 const G = require('./lib/groups');
@@ -88,7 +159,29 @@ const reg = require('./lib/registry');
 
 const { num, rnd, between } = require('./lib/util');
 
-[
+// ============================================================
+// COMMAND LOADER
+// ============================================================
+
+function loadCommand(name) {
+  try {
+    require('./commands/' + name);
+
+    console.log('[COMMAND] Loaded:', name);
+
+    return true;
+  } catch (e) {
+    console.error(
+      '[COMMAND] FAILED:',
+      name,
+      e && e.stack || e
+    );
+
+    return false;
+  }
+}
+
+const PRIMARY_COMMANDS = [
   'general',
   'media',
   'social',
@@ -104,11 +197,19 @@ const { num, rnd, between } = require('./lib/util');
   'roles',
   'owner',
   'staff'
-].forEach(f => require('./commands/' + f));
+];
 
-require('./lib/legacy').apply();
+PRIMARY_COMMANDS.forEach(loadCommand);
 
-[
+try {
+  require('./lib/legacy').apply();
+
+  console.log('[LEGACY] Compatibility layer loaded');
+} catch (e) {
+  console.error('[LEGACY] Failed:', e.message);
+}
+
+const BLEACH_COMMANDS = [
   'hunter',
   'monarch',
   'dungeon',
@@ -116,58 +217,84 @@ require('./lib/legacy').apply();
   'powers',
   'music',
   'bleach'
-].forEach(f => require('./commands/' + f));
+];
 
-const PREFIX = process.env.PREFIX || '.';
-const PORT = process.env.PORT || 3000;
+BLEACH_COMMANDS.forEach(loadCommand);
 
-const DATA_DIR = db.store.paths.DATA_DIR;
-const AUTH_DIR = DATA_DIR + '/auth';
-
-const OWNERS = (process.env.OWNER_NUMBER || '')
-  .split(',')
-  .map(s => s.replace(/[^0-9]/g, ''))
-  .filter(Boolean);
-
-fs.mkdirSync(AUTH_DIR, { recursive: true });
-
-// ---------------- web server ----------------
+// ============================================================
+// GLOBAL STATE
+// ============================================================
 
 const STATE = {
   qr: null,
   connected: false,
-  sock: null
+  sock: null,
+  upAt: Date.now(),
+  replaced: 0,
+  reconnecting: false
 };
+
+// ============================================================
+// WEB SERVER
+// ============================================================
 
 require('./lib/server').start({
   routes: app => {
-    app.get('/qr', async (q, r) => {
-      if (!process.env.QR_KEY || q.query.key !== process.env.QR_KEY) {
-        return r.status(403).send('Forbidden');
+    app.get('/qr', async (req, res) => {
+      if (
+        !process.env.QR_KEY ||
+        req.query.key !== process.env.QR_KEY
+      ) {
+        return res.status(403).send('Forbidden');
       }
 
-      if (STATE.connected) return r.send('Connected');
+      if (STATE.connected) {
+        return res.send('Connected');
+      }
 
       if (!STATE.qr) {
-        return r.send('<meta http-equiv="refresh" content="3">Waiting for QR...');
+        return res.send(
+          '<meta http-equiv="refresh" content="3">' +
+          'Waiting for WhatsApp QR code...'
+        );
       }
 
-      const img = await QR.toDataURL(STATE.qr);
+      try {
+        const img = await QR.toDataURL(STATE.qr);
 
-      r.send(
-        '<meta http-equiv="refresh" content="20">' +
-        '<body style="background:#111;color:#fff;text-align:center;font-family:sans-serif">' +
-        '<h3>WhatsApp &gt; Linked devices &gt; Link a device</h3>' +
-        '<img src="' + img + '" width="320">'
-      );
+        return res.send(
+          '<meta http-equiv="refresh" content="20">' +
+          '<body style="background:#111;color:#fff;text-align:center;font-family:sans-serif">' +
+          '<h3>WhatsApp &gt; Linked devices &gt; Link a device</h3>' +
+          '<img src="' + img + '" width="320">'
+        );
+      } catch (e) {
+        console.error('[QR] Generation failed:', e.message);
+
+        return res.status(500).send('QR generation failed');
+      }
+    });
+
+    app.get('/health', (req, res) => {
+      res.json({
+        ok: true,
+        service: 'the-narrator',
+        connected: STATE.connected,
+        otpWorkerLoaded: OTP_WORKER_LOADED,
+        otpWorkerStarted,
+        uptime: process.uptime()
+      });
     });
   }
 });
 
-// ---------------- helpers ----------------
+// ============================================================
+// MESSAGE HELPERS
+// ============================================================
 
 function textOf(m) {
   const x = m.message;
+
   if (!x) return '';
 
   return (
@@ -181,46 +308,59 @@ function textOf(m) {
 
 const LINK_RE = /(https?:\/\/|chat\.whatsapp\.com\/|www\.)\S+/i;
 
-async function readStream(st) {
-  const ch = [];
-  for await (const c of st) ch.push(c);
-  return Buffer.concat(ch);
+async function readStream(stream) {
+  const chunks = [];
+
+  for await (const chunk of stream) {
+    chunks.push(chunk);
+  }
+
+  return Buffer.concat(chunks);
 }
 
 const seen = new Set();
 const SENT = new Map();
 
-const rec = (jid, r) => {
+function rec(jid, result) {
   try {
-    if (r && r.key && r.key.id) {
-      const l = SENT.get(jid) || [];
+    if (result && result.key && result.key.id) {
+      const list = SENT.get(jid) || [];
 
-      l.push({
-        key: r.key,
+      list.push({
+        key: result.key,
         t: Date.now()
       });
 
-      if (l.length > 30) l.shift();
+      if (list.length > 30) {
+        list.shift();
+      }
 
-      SENT.set(jid, l);
+      SENT.set(jid, list);
     }
   } catch (e) {}
 
-  return r;
-};
+  return result;
+}
 
-const sentLog = (jid, id) => {
-  const l = (SENT.get(jid) || []).filter(
+function sentLog(jid, id) {
+  const list = (SENT.get(jid) || []).filter(
     x => Date.now() - x.t < 14 * 60000
   );
 
   if (id) {
-    const h = l.find(x => x.key.id === id);
-    return h ? h.key : null;
+    const found = list.find(x => x.key.id === id);
+
+    return found ? found.key : null;
   }
 
-  return l.length ? l[l.length - 1].key : null;
-};
+  return list.length
+    ? list[list.length - 1].key
+    : null;
+}
+
+// ============================================================
+// THE NARRATOR AI
+// ============================================================
 
 const ARCH = require('./lib/architect');
 const HUN = require('./lib/hunter');
@@ -230,28 +370,32 @@ let CONV = null;
 function getConv() {
   if (CONV) return CONV;
 
-  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const sleep = ms =>
+    new Promise(resolve => setTimeout(resolve, ms));
 
   CONV = require('./lib/conversation').create({
     info: ev => (ev && ev.who) || '',
 
     isOn: jid => ARCH.cfg(jid).on,
 
-    locked: () => !!(db.data.world && db.data.world.locked),
+    locked: () =>
+      !!(db.data.world && db.data.world.locked),
 
-    fallback: ev => ARCH.respond({
-      text: ev.text,
-      jid: ev.chatId,
-      isGroup: ev.kind === 'group',
-      isOwner: ev.isOwner,
-      u: ev.u,
-      addressed: true
-    }),
+    fallback: ev =>
+      ARCH.respond({
+        text: ev.text,
+        jid: ev.chatId,
+        isGroup: ev.kind === 'group',
+        isOwner: ev.isOwner,
+        u: ev.u,
+        addressed: true
+      }),
 
     send: {
       async say(jid, text, quoted, more) {
         const sock = STATE.sock;
-        if (!sock) return;
+
+        if (!sock || !STATE.connected) return;
 
         try {
           await sock.sendPresenceUpdate('composing', jid);
@@ -266,20 +410,27 @@ function getConv() {
           await sock.sendPresenceUpdate('paused', jid);
         } catch (e) {}
 
-        const r = await sock.sendMessage(
+        const result = await sock.sendMessage(
           jid,
           { text },
           quoted ? { quoted } : {}
         ).catch(e => {
-          console.log('ARCHITECT SEND FAIL', e.message);
+          console.error('[NARRATOR SEND]', e.message);
+
           return null;
         });
 
-        rec(jid, r);
+        rec(jid, result);
+
+        return result;
       },
 
       async react(jid, emoji, msg) {
         try {
+          if (!STATE.sock || !msg || !msg.key) {
+            return false;
+          }
+
           await STATE.sock.sendMessage(jid, {
             react: {
               text: emoji,
@@ -298,12 +449,32 @@ function getConv() {
   return CONV;
 }
 
+// ============================================================
+// AFK TRACKING
+// ============================================================
+
 const AFK_SEEN = new Map();
 
-async function handle(sock, msg) {
-  if (!msg || !msg.message || !msg.key || !msg.key.remoteJid) return;
+// ============================================================
+// MESSAGE HANDLER
+// ============================================================
 
-  if (msg.key.fromMe && process.env.ALLOW_SELF !== 'true') return;
+async function handle(sock, msg) {
+  if (
+    !msg ||
+    !msg.message ||
+    !msg.key ||
+    !msg.key.remoteJid
+  ) {
+    return;
+  }
+
+  if (
+    msg.key.fromMe &&
+    process.env.ALLOW_SELF !== 'true'
+  ) {
+    return;
+  }
 
   const jid = msg.key.remoteJid;
 
@@ -311,7 +482,9 @@ async function handle(sock, msg) {
     jid === 'status@broadcast' ||
     jid.endsWith('@newsletter') ||
     jid.endsWith('@broadcast')
-  ) return;
+  ) {
+    return;
+  }
 
   if (msg.key.id) {
     if (seen.has(msg.key.id)) return;
@@ -324,22 +497,46 @@ async function handle(sock, msg) {
   }
 
   try {
-    msg.message = normalizeMessageContent(msg.message) || msg.message;
+    msg.message =
+      normalizeMessageContent(msg.message) ||
+      msg.message;
   } catch (e) {}
 
   const isGroup = jid.endsWith('@g.us');
 
+  // ----------------------------------------------------------
+  // WhatsApp ID linking
+  // ----------------------------------------------------------
+
   try {
-    if (msg.key.participant && msg.key.participantAlt) {
-      db.link(msg.key.participant, msg.key.participantAlt);
+    if (
+      msg.key.participant &&
+      msg.key.participantAlt
+    ) {
+      db.link(
+        msg.key.participant,
+        msg.key.participantAlt
+      );
     }
 
-    if (msg.key.participant && msg.key.participantPn) {
-      db.link(msg.key.participant, msg.key.participantPn);
+    if (
+      msg.key.participant &&
+      msg.key.participantPn
+    ) {
+      db.link(
+        msg.key.participant,
+        msg.key.participantPn
+      );
     }
 
-    if (!isGroup && msg.key.remoteJidAlt) {
-      db.link(jid, msg.key.remoteJidAlt);
+    if (
+      !isGroup &&
+      msg.key.remoteJidAlt
+    ) {
+      db.link(
+        jid,
+        msg.key.remoteJidAlt
+      );
     }
   } catch (e) {}
 
@@ -350,7 +547,10 @@ async function handle(sock, msg) {
   ].filter(Boolean);
 
   let sender = msg.key.fromMe
-    ? sock.user.id.split(':')[0] + '@s.whatsapp.net'
+    ? (
+        String(sock.user && sock.user.id || '')
+          .split(':')[0] + '@s.whatsapp.net'
+      )
     : (
         isGroup
           ? (
@@ -359,7 +559,8 @@ async function handle(sock, msg) {
               msg.key.participant
             )
           : (
-              jid.endsWith('@lid') && msg.key.remoteJidAlt
+              jid.endsWith('@lid') &&
+              msg.key.remoteJidAlt
                 ? msg.key.remoteJidAlt
                 : jid
             )
@@ -371,34 +572,46 @@ async function handle(sock, msg) {
 
   const isOwner =
     !!msg.key.fromMe ||
-    OWNERS.indexOf(num(sender)) > -1;
+    OWNERS.includes(num(sender));
 
   const u = db.getUser(sender, msg.pushName);
 
   if (u.banned && !isOwner) return;
 
   if (ROLES.isExiled(u) && !isOwner) {
-    if (text.indexOf(PREFIX) === 0) {
-      sock.sendMessage(jid, {
-        text: '⛓️ You have been Exiled from The Narrator. Your access is suspended.'
-      }, {
-        quoted: msg
-      }).catch(() => {});
+    if (text.startsWith(PREFIX)) {
+      sock.sendMessage(
+        jid,
+        {
+          text:
+            '⛓️ You have been Exiled from The Narrator. ' +
+            'Your access is suspended.'
+        },
+        { quoted: msg }
+      ).catch(() => {});
     }
 
     return;
   }
 
   const ci =
-    (msg.message.extendedTextMessage &&
-      msg.message.extendedTextMessage.contextInfo) ||
-    (msg.message.imageMessage &&
-      msg.message.imageMessage.contextInfo) ||
-    (msg.message.videoMessage &&
-      msg.message.videoMessage.contextInfo) ||
+    (
+      msg.message.extendedTextMessage &&
+      msg.message.extendedTextMessage.contextInfo
+    ) ||
+    (
+      msg.message.imageMessage &&
+      msg.message.imageMessage.contextInfo
+    ) ||
+    (
+      msg.message.videoMessage &&
+      msg.message.videoMessage.contextInfo
+    ) ||
     null;
 
-  // --- moderation (groups) ---
+  // ----------------------------------------------------------
+  // GROUP MODERATION
+  // ----------------------------------------------------------
 
   if (isGroup) {
     const mutedIds = db.muted(jid);
@@ -407,9 +620,9 @@ async function handle(sock, msg) {
       mutedIds.length &&
       !isOwner &&
       [sender].concat(sids).some(
-        i =>
-          mutedIds.indexOf(i) > -1 ||
-          mutedIds.indexOf(db.resolve(i)) > -1
+        id =>
+          mutedIds.includes(id) ||
+          mutedIds.includes(db.resolve(id))
       )
     ) {
       sock.sendMessage(jid, {
@@ -421,7 +634,12 @@ async function handle(sock, msg) {
 
     const cfg = db.groupCfg(jid);
 
-    if (cfg.antilink && text && LINK_RE.test(text) && !isOwner) {
+    if (
+      cfg.antilink &&
+      text &&
+      LINK_RE.test(text) &&
+      !isOwner
+    ) {
       const gi = await G.check({
         sock,
         jid,
@@ -431,13 +649,19 @@ async function handle(sock, msg) {
         isOwner
       }, false).catch(() => null);
 
-      if (gi && gi.botAdmin && !gi.senderAdmin) {
+      if (
+        gi &&
+        gi.botAdmin &&
+        !gi.senderAdmin
+      ) {
         sock.sendMessage(jid, {
           delete: msg.key
         }).catch(() => {});
 
         sock.sendMessage(jid, {
-          text: '🔗 @' + num(sender) + ' links are not allowed here.',
+          text:
+            '🔗 @' + num(sender) +
+            ' links are not allowed here.',
           mentions: [sender]
         }).catch(() => {});
 
@@ -446,66 +670,98 @@ async function handle(sock, msg) {
     }
   }
 
-  // --- chat XP ---
+  // ----------------------------------------------------------
+  // CHAT XP
+  // ----------------------------------------------------------
 
   const now = Date.now();
 
-  if (isGroup && now - u.lastMsgXp > 120000) {
+  if (
+    isGroup &&
+    now - (u.lastMsgXp || 0) > 120000
+  ) {
     u.lastMsgXp = now;
 
-    const r = R.gainXp(u, between(2, 4));
+    const result = R.gainXp(u, between(2, 4));
 
     db.save();
 
-    if (r.ups) {
+    if (result.ups) {
       sock.sendMessage(jid, {
-        text: '🎉 *LEVEL UP!* @' + num(sender) +
-          ' is now level *' + u.level + '*',
+        text:
+          '🎉 *LEVEL UP!* @' +
+          num(sender) +
+          ' is now level *' +
+          u.level +
+          '*',
         mentions: [sender]
       }).catch(() => {});
     }
   }
 
-  // --- card spawns ---
+  // ----------------------------------------------------------
+  // CARD SPAWNS
+  // ----------------------------------------------------------
 
-  if (isGroup && text && text.indexOf(PREFIX) !== 0) {
+  if (
+    isGroup &&
+    text &&
+    !text.startsWith(PREFIX)
+  ) {
     try {
-      const sp = require('./lib/cards').maybeSpawn(jid);
+      const spawn =
+        require('./lib/cards').maybeSpawn(jid);
 
-      if (sp) {
+      if (spawn) {
         sock.sendMessage(jid, {
-          text: require('./lib/menu').spawnText(sp, 'whatsapp')
+          text:
+            require('./lib/menu').spawnText(
+              spawn,
+              'whatsapp'
+            )
         }).catch(() => {});
       }
     } catch (e) {
-      console.log('SPAWN ERROR', e.message);
+      console.error('[SPAWN ERROR]', e.message);
     }
   }
 
-  // --- AFK ---
+  // ----------------------------------------------------------
+  // AFK
+  // ----------------------------------------------------------
 
-  if (text && u.afk && text.toLowerCase().indexOf(PREFIX + 'afk') !== 0) {
+  if (
+    text &&
+    u.afk &&
+    !text.toLowerCase().startsWith(PREFIX + 'afk')
+  ) {
     const mins = Math.max(
       1,
       Math.round((Date.now() - u.afk.t) / 60000)
     );
 
     delete u.afk;
+
     db.save();
 
-    sock.sendMessage(jid, {
-      text: '👋 Welcome back @' + num(sender) +
-        '! You were AFK for *' +
-        (
-          mins >= 60
-            ? Math.floor(mins / 60) + 'h ' + (mins % 60) + 'm'
-            : mins + ' min'
-        ) +
-        '*.',
-      mentions: [sender]
-    }, {
-      quoted: msg
-    }).catch(() => {});
+    sock.sendMessage(
+      jid,
+      {
+        text:
+          '👋 Welcome back @' +
+          num(sender) +
+          '! You were AFK for *' +
+          (
+            mins >= 60
+              ? Math.floor(mins / 60) +
+                'h ' + (mins % 60) + 'm'
+              : mins + ' min'
+          ) +
+          '*.',
+        mentions: [sender]
+      },
+      { quoted: msg }
+    ).catch(() => {});
   }
 
   if (isGroup && ci) {
@@ -516,35 +772,55 @@ async function handle(sock, msg) {
       )
     );
 
-    tagged.forEach(t => {
-      const tu = db.data.users[db.resolve(t)];
+    tagged.forEach(id => {
+      const tu = db.data.users[db.resolve(id)];
 
-      if (!tu || !tu.afk || tu.id === u.id) return;
+      if (!tu || !tu.afk || tu.id === u.id) {
+        return;
+      }
 
-      const k = jid + '|' + tu.id;
+      const key = jid + '|' + tu.id;
       const nowT = Date.now();
 
-      if (nowT - (AFK_SEEN.get(k) || 0) < 60000) return;
+      if (
+        nowT - (AFK_SEEN.get(key) || 0) < 60000
+      ) {
+        return;
+      }
 
-      AFK_SEEN.set(k, nowT);
+      AFK_SEEN.set(key, nowT);
 
-      sock.sendMessage(jid, {
-        text: '😴 @' + num(tu.id) +
-          ' is AFK' +
-          (tu.afk.r ? ': ' + tu.afk.r : '') +
-          '\n_since ' +
-          Math.max(1, Math.round((nowT - tu.afk.t) / 60000)) +
-          ' min ago_',
-        mentions: [tu.id]
-      }, {
-        quoted: msg
-      }).catch(() => {});
+      sock.sendMessage(
+        jid,
+        {
+          text:
+            '😴 @' + num(tu.id) +
+            ' is AFK' +
+            (tu.afk.r ? ': ' + tu.afk.r : '') +
+            '\n_since ' +
+            Math.max(
+              1,
+              Math.round((nowT - tu.afk.t) / 60000)
+            ) +
+            ' min ago_',
+          mentions: [tu.id]
+        },
+        { quoted: msg }
+      ).catch(() => {});
     });
   }
+
+  // ----------------------------------------------------------
+  // HUNTER DATA
+  // ----------------------------------------------------------
 
   try {
     HUN.of(u);
   } catch (e) {}
+
+  // ----------------------------------------------------------
+  // THE NARRATOR CONVERSATION ENGINE
+  // ----------------------------------------------------------
 
   const ownEcho = !!(
     msg.key &&
@@ -560,7 +836,7 @@ async function handle(sock, msg) {
 
   if (
     text &&
-    text.indexOf(PREFIX) !== 0 &&
+    !text.startsWith(PREFIX) &&
     !ownEcho &&
     !(msg.key.fromMe && !isGroup && !ownChat)
   ) {
@@ -569,15 +845,20 @@ async function handle(sock, msg) {
         sock.user && sock.user.id,
         sock.user && sock.user.lid
       ].filter(Boolean).map(
-        x => x.split(':')[0].split('@')[0]
+        id =>
+          id.split(':')[0]
+            .split('@')[0]
       );
 
-      const isMe = j =>
-        meIds.indexOf(
-          String(j).split(':')[0].split('@')[0]
-        ) > -1;
+      const isMe = id =>
+        meIds.includes(
+          String(id)
+            .split(':')[0]
+            .split('@')[0]
+        );
 
-      const mentionedAll = (ci && ci.mentionedJid) || [];
+      const mentionedAll =
+        (ci && ci.mentionedJid) || [];
 
       const addressed = !!(
         mentionedAll.some(isMe) ||
@@ -593,12 +874,17 @@ async function handle(sock, msg) {
         : { mood: 'savage' };
 
       const BL = require('./lib/bleach');
+
       const soul = BL.p(u);
 
       const who = isOwner
-        ? 'The speaker is THE CREATOR, the one who summoned you. Recognize their authority.'
+        ? (
+            'The speaker is THE CREATOR, the one who summoned you. ' +
+            'Recognize their authority.'
+          )
         : (
-            'The speaker is a Soul Reaper named ' + u.name +
+            'The speaker is a Soul Reaper named ' +
+            u.name +
             (
               soul
                 ? ', of the ' +
@@ -620,29 +906,51 @@ async function handle(sock, msg) {
         person: u.id,
         name: u.name,
         text,
-        id: msg.key && msg.key.id,
+        id: msg.key.id,
         key: msg,
-        ts: (
-          (msg.messageTimestamp && Number(msg.messageTimestamp)) || 0
-        ) * 1000 || Date.now(),
+        ts:
+          (
+            (msg.messageTimestamp &&
+              Number(msg.messageTimestamp)) ||
+            0
+          ) * 1000 || Date.now(),
         addressed,
         mentionedOthers:
           mentionedAll.length > 0 &&
           !mentionedAll.some(isMe),
         quotedOther:
-          !!(ci && ci.participant && !isMe(ci.participant)),
+          !!(
+            ci &&
+            ci.participant &&
+            !isMe(ci.participant)
+          ),
         isOwner,
         who,
         u
       });
     } catch (e) {
-      console.log('THE NARRATOR ERROR', e.message);
+      console.error(
+        '[THE NARRATOR ERROR]',
+        e && e.stack || e
+      );
     }
   }
 
-  if (!text || text.indexOf(PREFIX) !== 0) return;
+  // ----------------------------------------------------------
+  // COMMAND PROCESSING
+  // ----------------------------------------------------------
 
-  if (db.data.world && db.data.world.locked && !isOwner) return;
+  if (!text || !text.startsWith(PREFIX)) {
+    return;
+  }
+
+  if (
+    db.data.world &&
+    db.data.world.locked &&
+    !isOwner
+  ) {
+    return;
+  }
 
   const body = text.slice(PREFIX.length).trim();
 
@@ -676,30 +984,43 @@ async function handle(sock, msg) {
     mentioned,
     quotedSender,
 
-    target: () =>
-      mentioned[0] ||
-      quotedSender ||
-      (
-        (/@(\d{8,15})\b/.exec(text) || [])[1]
-          ? RegExp.$1 + '@s.whatsapp.net'
-          : null
-      ),
+    target: () => {
+      if (mentioned[0]) return mentioned[0];
 
-    reply: (t, m) =>
-      sock.sendMessage(jid, {
-        text: t,
-        mentions: m || []
-      }, {
-        quoted: msg
-      }).then(r => rec(jid, r))
-        .catch(e => console.log('REPLY FAIL', e.message)),
+      if (quotedSender) return quotedSender;
+
+      const match = /@(\d{8,15})\b/.exec(text);
+
+      return match
+        ? match[1] + '@s.whatsapp.net'
+        : null;
+    },
+
+    reply: (message, mentions) =>
+      sock.sendMessage(
+        jid,
+        {
+          text: message,
+          mentions: mentions || []
+        },
+        { quoted: msg }
+      )
+        .then(result => rec(jid, result))
+        .catch(e => {
+          console.error('[REPLY FAIL]', e.message);
+          return null;
+        }),
 
     sentLog,
+
     quotedId: ci && ci.stanzaId,
-    rec: r => rec(jid, r),
+
+    rec: result => rec(jid, result),
 
     download: async (node, type) =>
-      readStream(await downloadContentFromMessage(node, type))
+      readStream(
+        await downloadContentFromMessage(node, type)
+      )
   };
 
   try {
@@ -709,26 +1030,159 @@ async function handle(sock, msg) {
       () => entry.fn(c)
     );
   } catch (e) {
-    console.log('CMD ERROR', cmd, e && e.stack || e);
-    c.reply('⚠️ Something went wrong. Try again.');
+    console.error(
+      '[COMMAND ERROR]',
+      cmd,
+      e && e.stack || e
+    );
+
+    c.reply(
+      '⚠️ Something went wrong while executing this command.'
+    );
   }
 }
 
-// ---------------- connection ----------------
+// ============================================================
+// GROUP REGISTRATION
+// ============================================================
+
+async function registerGroup(sock, jid, force) {
+  try {
+    const meta = await G.meta(sock, jid, true);
+
+    const cfg = db.groupCfg(jid);
+
+    if (force) {
+      cfg.registered = {};
+    }
+
+    cfg.registered = cfg.registered || {};
+
+    const MAX = Number(
+      process.env.REG_ANNOUNCE_MAX || 40
+    );
+
+    let sent = 0;
+
+    for (const participant of meta.participants) {
+      const id =
+        participant.phoneNumber ||
+        participant.jid ||
+        participant.id;
+
+      if (!id || cfg.registered[id]) {
+        continue;
+      }
+
+      if (
+        participant.id &&
+        participant.id.endsWith('@lid') &&
+        participant.phoneNumber
+      ) {
+        db.link(
+          participant.id,
+          participant.phoneNumber
+        );
+      }
+
+      const u = db.getUser(
+        id,
+        participant.notify || participant.name
+      );
+
+      HUN.of(u);
+
+      const BL = require('./lib/bleach');
+
+      let soul = BL.p(u);
+
+      if (!soul) {
+        const awakening = BL.awaken(u);
+
+        soul = awakening.ok
+          ? awakening.b
+          : BL.p(u);
+      }
+
+      cfg.registered[id] = 1;
+
+      if (sent < MAX && soul) {
+        sent++;
+
+        const faction = BL.byId(soul.faction);
+        const maxes = BL.maxes(soul);
+
+        const message =
+          '「SOUL AWAKENING · REGISTRATION」\n\n' +
+          '@' + num(id) + '\n\n' +
+          'Faction: ' + faction.name + '\n' +
+          'Soul Rank: ' + BL.rankOf(soul) +
+          ' · Level ' + BL.levelOf(soul) + '\n' +
+          'Zanpakuto: ' + soul.zan.name + '\n' +
+          'Shikai: ' +
+          (soul.zan.shikai ? 'Awakened' : 'Sealed') +
+          '\n' +
+          'Bankai: ' + soul.zan.bankai + '\n\n' +
+          'HP: ' + soul.hp + '/' + maxes.hp + '\n' +
+          'Reiatsu: ' + soul.rei + '/' + maxes.rei + '\n' +
+          'Reiatsu Points: ' + soul.rp + '\n\n' +
+          'Faction ability: ' + faction.ability + '\n' +
+          'Specialty: ' + faction.spec + '\n' +
+          'Advantage: ' + faction.passive + '\n' +
+          'Weakness: ' + faction.weakness + '\n\n' +
+          'The Narrator acknowledges your soul. Welcome to Soul Society.';
+
+        await sock.sendMessage(jid, {
+          text: message,
+          mentions: [id]
+        }).then(result => rec(jid, result)).catch(() => {});
+
+        await new Promise(resolve =>
+          setTimeout(resolve, 1100)
+        );
+      }
+    }
+
+    db.save();
+
+    console.log(
+      '[GROUP REGISTRATION] Completed:',
+      jid
+    );
+  } catch (e) {
+    console.error(
+      '[GROUP REGISTRATION]',
+      e && e.stack || e
+    );
+  }
+}
+
+// ============================================================
+// WHATSAPP CONNECTION
+// ============================================================
 
 async function startBot() {
+  console.log('[WHATSAPP] Starting connection...');
+
   const auth = await useMultiFileAuthState(AUTH_DIR);
 
   let version;
 
   try {
-    version = (await fetchLatestBaileysVersion()).version;
-  } catch (e) {}
+    version = (
+      await fetchLatestBaileysVersion()
+    ).version;
+  } catch (e) {
+    console.log(
+      '[WHATSAPP] Could not fetch latest version. Using Baileys default.'
+    );
+  }
 
   const sock = makeWASocket({
     auth: auth.state,
     version,
     logger: pino({ level: 'silent' }),
+
     printQRInTerminal: false,
 
     browser: B.Browsers
@@ -742,6 +1196,7 @@ async function startBot() {
     fireInitQueries: false,
     shouldSyncHistoryMessage: () => false,
     emitOwnEvents: false,
+
     retryRequestDelayMs: 150,
     maxMsgRetryCount: 2,
     keepAliveIntervalMs: 25000
@@ -751,123 +1206,159 @@ async function startBot() {
 
   sock.ev.on('creds.update', auth.saveCreds);
 
-  require('./lib/auth').hooks.onWhatsApp = async n => {
+  // ----------------------------------------------------------
+  // AUTH HOOKS
+  // ----------------------------------------------------------
+
+  require('./lib/auth').hooks.onWhatsApp = async number => {
     if (!STATE.connected) return true;
 
-    const r = await sock.onWhatsApp(n + '@s.whatsapp.net');
+    const result = await sock.onWhatsApp(
+      number + '@s.whatsapp.net'
+    );
 
-    return !!(r && r[0] && r[0].exists);
+    return !!(
+      result &&
+      result[0] &&
+      result[0].exists
+    );
   };
 
   require('./lib/auth').hooks.sendDM = async (jid, text) => {
-    if (!STATE.connected) throw new Error('offline');
+    if (!STATE.connected) {
+      throw new Error('WhatsApp is offline');
+    }
 
     await sock.sendMessage(jid, { text });
   };
 
-  require('./lib/duel').hooks.notify = (jid, text, mentions) =>
+  require('./lib/duel').hooks.notify = (
+    jid,
+    text,
+    mentions
+  ) =>
     sock.sendMessage(jid, {
       text,
       mentions
     }).catch(() => {});
 
+  // ----------------------------------------------------------
+  // CONNECTION EVENTS
+  // ----------------------------------------------------------
+
   let pairAsked = false;
 
-  sock.ev.on('connection.update', async u => {
-    if (u.qr) {
-      STATE.qr = u.qr;
+  sock.ev.on('connection.update', async update => {
+    if (update.qr) {
+      STATE.qr = update.qr;
       STATE.connected = false;
 
-      const pn = (process.env.PAIRING_NUMBER || '')
-        .replace(/[^0-9]/g, '');
+      const pairingNumber = (
+        process.env.PAIRING_NUMBER || ''
+      ).replace(/[^0-9]/g, '');
 
-      if (pn && !sock.authState.creds.registered) {
+      if (
+        pairingNumber &&
+        !auth.state.creds.registered
+      ) {
         if (!pairAsked) {
           pairAsked = true;
 
           try {
+            const code =
+              await sock.requestPairingCode(pairingNumber);
+
             console.log(
               'PAIRING CODE: ' +
-              await sock.requestPairingCode(pn) +
+              code +
               ' (WhatsApp > Linked devices > Link with phone number)'
             );
           } catch (e) {
-            console.log('Pairing code failed:', e.message);
+            console.error(
+              '[PAIRING CODE ERROR]',
+              e.message
+            );
+
             pairAsked = false;
           }
         }
-      } else if (!pn) {
+      } else if (!pairingNumber) {
         try {
-          require('qrcode-terminal').generate(u.qr, {
-            small: true
-          });
+          require('qrcode-terminal').generate(
+            update.qr,
+            { small: true }
+          );
         } catch (e) {}
       }
     }
 
-    if (u.connection === 'open') {
+    // --------------------------------------------------------
+    // CONNECTED
+    // --------------------------------------------------------
+
+    if (update.connection === 'open') {
       STATE.connected = true;
       STATE.qr = null;
+      STATE.upAt = Date.now();
+      STATE.reconnecting = false;
 
-      console.log('THE NARRATOR CONNECTED');
+      console.log('================================');
+      console.log('       THE NARRATOR ONLINE       ');
+      console.log('================================');
 
       M.warm();
 
-      try {
-        if (OTP_WORKER_LOADED) {
-          try { stopByroxiaOTPWorker(); } catch (e) {}
-          startByroxiaOTPWorker(sock);
-          console.log('[BYROXIA OTP] Delivery worker started');
-        }
-      } catch (e) {
-        console.log(
-          '[BYROXIA OTP] Worker error:',
-          e && e.stack || e
-        );
-      }
+      await startOTPWorker(sock);
     }
 
-    if (u.connection === 'close') {
+    // --------------------------------------------------------
+    // DISCONNECTED
+    // --------------------------------------------------------
+
+    if (update.connection === 'close') {
       STATE.connected = false;
 
-      try {
-        if (OTP_WORKER_LOADED) stopByroxiaOTPWorker();
-      } catch (e) {
-        console.log('[BYROXIA OTP] Stop error:', e.message);
-      }
+      await stopOTPWorker();
 
       const code =
-        u.lastDisconnect &&
-        u.lastDisconnect.error &&
-        u.lastDisconnect.error.output
-          ? u.lastDisconnect.error.output.statusCode
+        update.lastDisconnect &&
+        update.lastDisconnect.error &&
+        update.lastDisconnect.error.output
+          ? update.lastDisconnect.error.output.statusCode
           : 0;
 
       try {
         sock.ev.removeAllListeners();
-        sock.end && sock.end(undefined);
+
+        if (sock.end) {
+          sock.end(undefined);
+        }
       } catch (e) {}
 
       if (code === DisconnectReason.loggedOut) {
         console.log(
-          'Logged out. Moving the old session aside (not deleted); a new login code/QR will be created.'
+          '[WHATSAPP] Logged out. Preserving the old session.'
         );
 
         try {
           const keep = AUTH_DIR + '.loggedout';
 
-          fs.rmSync(keep, {
-            recursive: true,
-            force: true
-          });
-
-          fs.renameSync(AUTH_DIR, keep);
+          if (!fs.existsSync(keep)) {
+            fs.renameSync(AUTH_DIR, keep);
+          } else {
+            console.log(
+              '[WHATSAPP] Existing archived session found. Not overwriting it.'
+            );
+          }
 
           fs.mkdirSync(AUTH_DIR, {
             recursive: true
           });
         } catch (e) {
-          console.log('Could not move session aside: ' + e.message);
+          console.error(
+            '[WHATSAPP] Could not archive session:',
+            e.message
+          );
         }
       }
 
@@ -877,215 +1368,244 @@ async function startBot() {
           : 0;
 
       console.log(
-        '[CONN] closed, code ' +
-        code +
-        (
-          code === DisconnectReason.connectionReplaced
-            ? ' = SAME WHATSAPP LOGIN IS RUNNING ON ANOTHER HOST/PC. Stop the other one (Render, Vercel, PC) so only ONE copy runs.'
-            : ''
-        )
+        '[CONNECTION] Closed. Code:',
+        code
       );
 
-      setTimeout(
-        () => startBot().catch(e =>
-          console.log('RESTART FAIL', e.message)
-        ),
+      if (
         code === DisconnectReason.connectionReplaced
-          ? Math.min(300000, 30000 * STATE.replaced)
-          : 2500
-      );
-    }
-  });
-
-  sock.ev.on('messages.upsert', ev => {
-    if (ev.type && ev.type !== 'notify') return;
-
-    for (const m of ev.messages) {
-      handle(sock, m).catch(e =>
-        console.log('HANDLE ERROR', e && e.message)
-      );
-    }
-  });
-
-  async function registerGroup(sock, jid, force) {
-    try {
-      const m = await G.meta(sock, jid, true);
-      const cfg = db.groupCfg(jid);
-
-      if (force) cfg.registered = {};
-
-      cfg.registered = cfg.registered || {};
-
-      const MAX = Number(process.env.REG_ANNOUNCE_MAX || 40);
-      let sent = 0;
-
-      for (const p of m.participants) {
-        const id = p.phoneNumber || p.jid || p.id;
-
-        if (!id || cfg.registered[id]) continue;
-
-        if (p.id && p.id.endsWith('@lid') && p.phoneNumber) {
-          db.link(p.id, p.phoneNumber);
-        }
-
-        const u = db.getUser(id, p.notify || p.name);
-        HUN.of(u);
-
-        const BL = require('./lib/bleach');
-
-        let b = BL.p(u);
-
-        if (!b) {
-          const aw = BL.awaken(u);
-          b = aw.ok ? aw.b : BL.p(u);
-        }
-
-        cfg.registered[id] = 1;
-
-        if (sent < MAX && b) {
-          sent++;
-
-          const f = BL.byId(b.faction);
-          const mx = BL.maxes(b);
-
-          await sock.sendMessage(jid, {
-            text:
-              '「SOUL AWAKENING · REGISTRATION」\n\n' +
-              '@' + num(id) + '\n\n' +
-              'Faction: ' + f.name + '\n' +
-              'Soul Rank: ' + BL.rankOf(b) +
-              ' · Level ' + BL.levelOf(b) + '\n' +
-              'Zanpakuto: ' + b.zan.name + '\n' +
-              'Shikai: ' +
-              (b.zan.shikai ? 'Awakened' : 'Sealed') + '\n' +
-              'Bankai: ' + b.zan.bankai + '\n\n' +
-              'HP: ' + b.hp + '/' + mx.hp + '\n' +
-              'Reiatsu: ' + b.rei + '/' + mx.rei + '\n' +
-              'Reiatsu Points: ' + b.rp + '\n\n' +
-              'Faction ability: ' + f.ability + '\n' +
-              'Specialty: ' + f.spec + '\n' +
-              'Advantage: ' + f.passive + '\n' +
-              'Weakness: ' + f.weakness + '\n\n' +
-              'The Narrator acknowledges your soul. Welcome to Soul Society.',
-            mentions: [id]
-          }).then(r => rec(jid, r)).catch(() => {});
-
-          await new Promise(r => setTimeout(r, 1100));
-        }
+      ) {
+        console.log(
+          '[CONNECTION] Another device or host may be using this WhatsApp session. Ensure only one bot instance is active.'
+        );
       }
 
-      db.save();
-    } catch (e) {
-      console.log('REGISTER GROUP', e.message);
+      if (STATE.reconnecting) return;
+
+      STATE.reconnecting = true;
+
+      const delay =
+        code === DisconnectReason.connectionReplaced
+          ? Math.min(
+              300000,
+              30000 * STATE.replaced
+            )
+          : 2500;
+
+      setTimeout(() => {
+        STATE.reconnecting = false;
+
+        startBot().catch(e => {
+          console.error(
+            '[RESTART FAILED]',
+            e && e.stack || e
+          );
+        });
+      }, delay);
     }
-  }
+  });
+
+  // ----------------------------------------------------------
+  // INCOMING MESSAGES
+  // ----------------------------------------------------------
+
+  sock.ev.on('messages.upsert', event => {
+    if (
+      event.type &&
+      event.type !== 'notify'
+    ) {
+      return;
+    }
+
+    for (const message of event.messages) {
+      handle(sock, message).catch(e => {
+        console.error(
+          '[MESSAGE HANDLER ERROR]',
+          e && e.stack || e
+        );
+      });
+    }
+  });
+
+  // ----------------------------------------------------------
+  // GROUP EVENTS
+  // ----------------------------------------------------------
 
   global.__registerGroup = registerGroup;
 
-  sock.ev.on('groups.upsert', gs =>
-    gs.forEach(g => registerGroup(sock, g.id))
-  );
+  sock.ev.on('groups.upsert', groups => {
+    groups.forEach(group =>
+      registerGroup(sock, group.id)
+    );
+  });
 
-  sock.ev.on('groups.update', us =>
-    us.forEach(g => G.invalidate(g.id))
-  );
+  sock.ev.on('groups.update', updates => {
+    updates.forEach(group =>
+      G.invalidate(group.id)
+    );
+  });
 
-  sock.ev.on('group-participants.update', async ev => {
-    G.invalidate(ev.id);
+  sock.ev.on(
+    'group-participants.update',
+    async event => {
+      G.invalidate(event.id);
 
-    const botNum = sock.user && sock.user.id.split(':')[0];
+      const botNumber =
+        sock.user &&
+        sock.user.id
+          .split(':')[0];
 
-    if (
-      ev.action === 'add' &&
-      ev.participants.some(
-        p =>
-          String(typeof p === 'string' ? p : p.id)
-            .split('@')[0] === botNum
-      )
-    ) {
-      registerGroup(sock, ev.id);
-    } else if (ev.action === 'add') {
+      if (
+        event.action === 'add' &&
+        event.participants.some(participant =>
+          String(
+            typeof participant === 'string'
+              ? participant
+              : participant.id
+          ).split('@')[0] === botNumber
+        )
+      ) {
+        await registerGroup(sock, event.id);
+      } else if (event.action === 'add') {
+        await registerGroup(sock, event.id);
+      }
+
+      if (
+        event.action !== 'add' ||
+        !db.groupCfg(event.id).welcome
+      ) {
+        return;
+      }
+
       try {
-        await registerGroup(sock, ev.id);
-      } catch (e) {}
-    }
-
-    if (
-      ev.action !== 'add' ||
-      !db.groupCfg(ev.id).welcome
-    ) return;
-
-    try {
-      const m = await G.meta(sock, ev.id, true);
-
-      for (const p of ev.participants) {
-        const id = typeof p === 'string' ? p : p.id;
-        const pic = await M.pfp(sock, id);
-
-        await M.image(
+        const meta = await G.meta(
           sock,
-          ev.id,
-          [pic, () => M.waifu('waifu')],
-          '👋 Welcome @' + num(id) +
-          ' to *' + m.subject + '*!\n' +
-          'Type *' + PREFIX + 'menu* to see what I can do. ⚔️',
-          [id]
+          event.id,
+          true
+        );
+
+        for (const participant of event.participants) {
+          const id =
+            typeof participant === 'string'
+              ? participant
+              : participant.id;
+
+          if (!id) continue;
+
+          const pic = await M.pfp(sock, id);
+
+          await M.image(
+            sock,
+            event.id,
+            [
+              pic,
+              () => M.waifu('waifu')
+            ],
+            '👋 Welcome @' +
+              num(id) +
+              ' to *' +
+              meta.subject +
+              '*!\n' +
+              'Type *' +
+              PREFIX +
+              'menu* to see what I can do. ⚔️',
+            [id]
+          );
+        }
+      } catch (e) {
+        console.error(
+          '[WELCOME ERROR]',
+          e.message
         );
       }
-    } catch (e) {}
+    }
   });
 }
 
-// yt-dlp and Deno are installed and verified by Docker.
-// Avoid racing music
-// requests with a boot-time self-update.
+// ============================================================
+// BACKGROUND SYSTEMS
+// ============================================================
 
-process.on('uncaughtException', e => {
-  console.log('FATAL', e && e.stack || e);
+// Prevent overlapping or unhandled fatal errors.
+process.on('uncaughtException', error => {
+  console.error(
+    '[FATAL]',
+    error && error.stack || error
+  );
+
   process.exit(1);
 });
 
-process.on('unhandledRejection', e =>
-  console.log('UNHANDLED', e && e.message || e)
-);
+process.on('unhandledRejection', error => {
+  console.error(
+    '[UNHANDLED REJECTION]',
+    error && error.stack || error
+  );
+});
+
+// ------------------------------------------------------------
+// CONNECTION WATCHDOG
+// ------------------------------------------------------------
 
 setInterval(() => {
   if (STATE.connected) {
     STATE.upAt = Date.now();
-  } else if (
+
+    return;
+  }
+
+  if (
     Date.now() -
     (STATE.upAt || (STATE.upAt = Date.now())) >
     600000
   ) {
-    console.log('WhatsApp has been offline for 10 minutes, restarting.');
+    console.error(
+      '[WATCHDOG] WhatsApp has been offline for 10 minutes. Restarting.'
+    );
+
     process.exit(1);
   }
 }, 30000).unref();
+
+// ------------------------------------------------------------
+// DUNGEON TICK
+// ------------------------------------------------------------
 
 setInterval(() => {
   try {
     if (!STATE.connected || !STATE.sock) return;
 
-    const gs = Object.keys(db.data.groups || {})
-      .filter(j =>
-        j.endsWith('@g.us') &&
-        db.data.groups[j].registered
-      );
-
-    const r = require('./lib/dungeons').tick(
-      gs,
-      j => (db.data.groups[j] && db.data.groups[j].name) || null
+    const groups = Object.keys(
+      db.data.groups || {}
+    ).filter(jid =>
+      jid.endsWith('@g.us') &&
+      db.data.groups[jid].registered
     );
 
-    if (r) {
-      STATE.sock.sendMessage(r.jid, {
-        text: r.text
-      }).then(m => rec(r.jid, m)).catch(() => {});
+    const result = require('./lib/dungeons').tick(
+      groups,
+      jid =>
+        (
+          db.data.groups[jid] &&
+          db.data.groups[jid].name
+        ) || null
+    );
+
+    if (result) {
+      STATE.sock.sendMessage(result.jid, {
+        text: result.text
+      })
+        .then(message => rec(result.jid, message))
+        .catch(() => {});
     }
   } catch (e) {
-    console.log('DUNGEON TICK', e.message);
+    console.error('[DUNGEON TICK]', e.message);
   }
 }, 60000).unref();
+
+// ------------------------------------------------------------
+// ARCHITECT EVENTS
+// ------------------------------------------------------------
 
 setInterval(() => {
   try {
@@ -1093,46 +1613,83 @@ setInterval(() => {
 
     ARCH.initiate(
       Array.from(ARCH.state.active.keys())
-        .filter(j => j.endsWith('@g.us'))
-    ).forEach(o =>
-      STATE.sock.sendMessage(o.jid, {
-        text: o.text
-      }).then(r => rec(o.jid, r)).catch(() => {})
-    );
-  } catch (e) {}
+        .filter(jid => jid.endsWith('@g.us'))
+    ).forEach(event => {
+      STATE.sock.sendMessage(event.jid, {
+        text: event.text
+      })
+        .then(result => rec(event.jid, result))
+        .catch(() => {});
+    });
+  } catch (e) {
+    console.error('[ARCHITECT TICK]', e.message);
+  }
 }, 10 * 60000).unref();
+
+// ------------------------------------------------------------
+// WAT EVENTS
+// ------------------------------------------------------------
 
 setInterval(() => {
   try {
     if (!STATE.connected || !STATE.sock) return;
 
-    const gs = Object.keys(db.data.groups || {})
-      .filter(j =>
-        j.endsWith('@g.us') &&
-        db.data.groups[j].registered
-      );
-
-    (
-      require('./lib/extra').watTick(
-        gs,
-        j => (db.data.groups[j] && db.data.groups[j].name) || null
-      ) || []
-    ).forEach(o =>
-      STATE.sock.sendMessage(o.jid, {
-        text: o.text
-      }).then(m => rec(o.jid, m)).catch(() => {})
+    const groups = Object.keys(
+      db.data.groups || {}
+    ).filter(jid =>
+      jid.endsWith('@g.us') &&
+      db.data.groups[jid].registered
     );
+
+    const events =
+      require('./lib/extra').watTick(
+        groups,
+        jid =>
+          (
+            db.data.groups[jid] &&
+            db.data.groups[jid].name
+          ) || null
+      ) || [];
+
+    events.forEach(event => {
+      STATE.sock.sendMessage(event.jid, {
+        text: event.text
+      })
+        .then(message => rec(event.jid, message))
+        .catch(() => {});
+    });
   } catch (e) {
-    console.log('WAT TICK', e.message);
+    console.error('[WAT TICK]', e.message);
   }
 }, 5 * 60000).unref();
 
-setTimeout(() =>
-  require('./lib/ai').selfTest().catch(() => {}),
-  4000
-);
+// ============================================================
+// AI SELF TEST
+// ============================================================
 
-startBot().catch(e => {
-  console.log('START FAIL', e.message);
+setTimeout(() => {
+  try {
+    require('./lib/ai')
+      .selfTest()
+      .catch(e => {
+        console.error('[AI SELF TEST]', e.message);
+      });
+  } catch (e) {
+    console.error('[AI SELF TEST]', e.message);
+  }
+}, 4000);
+
+// ============================================================
+// START THE BOT
+// ============================================================
+
+console.log('[SYSTEM] Initializing The Narrator...');
+
+startBot().catch(error => {
+  console.error(
+    '[START FAILED]',
+    error && error.stack || error
+  );
+
   process.exit(1);
 });
