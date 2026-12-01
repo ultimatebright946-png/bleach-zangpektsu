@@ -1,0 +1,73 @@
+# Render Blueprint for The Narrator + connected service set. Set all sync:false secrets in dashboard.
+services:
+  - type: web
+    name: the-narrator-bot
+    runtime: docker
+    rootDir: apps/narrator-bot
+    dockerfilePath: Dockerfile
+    dockerContext: .
+    healthCheckPath: /
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 10000
+      - key: DATA_DIR
+        value: /var/data
+      - key: PAIRING_NUMBER
+        value: 2348055851373
+      - key: OWNER_NUMBER
+        value: 2348055851373
+      - key: QR_KEY
+        generateValue: true
+      - key: NEON_DATABASE_URL
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: YT_COOKIES
+        sync: false
+      - key: PUBLIC_URL
+        sync: false
+      - key: BOT_PUBLIC_NUMBER
+        value: 2348055851373
+
+  - type: web
+    name: byroxia-api
+    runtime: node
+    rootDir: apps/backend-api
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: CORS_ORIGIN
+        sync: false
+      - key: PAYSTACK_SECRET_KEY
+        sync: false
+      - key: PAYSTACK_PUBLIC_KEY
+        sync: false
+
+  - type: web
+    name: the-narrator-website
+    runtime: static
+    rootDir: apps/narrator-website
+    buildCommand: echo static
+    staticPublishPath: .
+
+  - type: web
+    name: byroxia-dashboard
+    runtime: static
+    rootDir: apps/dashboard
+    buildCommand: npm install && npm run build
+    staticPublishPath: dist

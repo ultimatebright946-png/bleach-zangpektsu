@@ -1,0 +1,13 @@
+{
+  "name": "THE NARRATOR · Soul Society",
+  "short_name": "Narrator",
+  "description": "Bleach-inspired Soul Society RPG: awaken your Zanpakuto, master Shikai and Bankai.",
+  "start_url": "/#/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#080709",
+  "theme_color": "#080709",
+  "icons": [
+    {"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"}
+  ]
+}

@@ -1,0 +1,9 @@
+DEPLOY THE TWO PROJECTS
+
+1) Byroxia-Vercel folder: create/import its own GitHub repo, then import into Vercel. Output folder is public/.
+2) The-Narrator-Render folder: create/import its own GitHub repo (suggested repo ultimatebright946-png/narrator), then Render Dashboard > New > Blueprint > connect repo > select render.yaml. Fill sync:false environment values from .env.example.
+3) Render will create bot, API, Narrator static site, dashboard. Copy each generated URL. Replace YOUR-NARRATOR-WEBSITE.onrender.com in Byroxia site link with your actual Narrator site URL, and replace YOUR-BYROXIA-SITE.vercel.app in Narrator site with your actual Vercel domain. Set bot PUBLIC_URL to bot URL and CORS_ORIGIN to exact frontend domains; update and redeploy.
+4) For WhatsApp pairing, bot logs will display pairing/QR instructions. The phone number is configured as requested; do not share pairing code or auth folder.
+5) Add persistent disk at /var/data OR configure and test Neon backup/session restoration before relying on redeploys. Render ephemeral filesystem can lose WhatsApp auth.
+
+Integration caveat: this source package contains the separate sites, bot and API foundation. The current static Narrator page is mostly promotional; Creator/Moderator authentication, live BTG crediting and complete cross-app account sync are not yet verified end-to-end. Do not treat BTG transfers as auto-credited.

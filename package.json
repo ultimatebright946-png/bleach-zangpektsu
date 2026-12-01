@@ -1,0 +1,19 @@
+{
+  "name": "byroxia-ecosystem",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "apps/backend-api",
+    "apps/dashboard",
+    "apps/rpg-engine"
+  ],
+  "scripts": {
+    "dev:api": "npm --workspace apps/backend-api run dev",
+    "start:api": "npm --workspace apps/backend-api start",
+    "dev:dashboard": "npm --workspace apps/dashboard run dev",
+    "test:rpg": "npm --workspace apps/rpg-engine test",
+    "test": "npm run test:rpg",
+    "start:dashboard": "npm --workspace apps/dashboard run dev",
+    "build:dashboard": "npm --workspace apps/dashboard run build"
+  }
+}

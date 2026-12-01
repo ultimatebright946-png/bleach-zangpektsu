@@ -1,0 +1,14 @@
+{
+  "tokenName": "Byroxia Token",
+  "symbol": "BTG",
+  "rate": {
+    "btg": 10000,
+    "ngn": 4000
+  },
+  "bankTransfer": {
+    "accountNumber": "3007701298",
+    "accountName": "Benjamin Ojnugwa Bright Moniepint",
+    "currency": "NGN"
+  },
+  "crediting": "Manual transfer review. BTG is not credited automatically from a bank transfer; staff must verify payment and credit the wallet."
+}
