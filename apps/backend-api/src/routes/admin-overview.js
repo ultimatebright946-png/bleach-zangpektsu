@@ -83,10 +83,20 @@ router.get('/', authenticateCreator, async (req, res) => {
       generatedAt: new Date().toISOString()
     });
   } catch (error) {
-    console.error(
-      'Creator overview error:',
-      error.message
-    );
+    console.error('========== CREATOR OVERVIEW ERROR ==========');
+    console.error('Error object:', error);
+    console.error('Error type:', typeof error);
+    console.error('Error message:', error?.message);
+    console.error('Error code:', error?.code);
+    console.error('Error stack:', error?.stack);
+
+    if (error && typeof error === 'object') {
+      console.error('Error details:', JSON.stringify(error, Object.getOwnPropertyNames(error)));
+    } else {
+      console.error('Error as text:', String(error));
+    }
+
+    console.error('============================================');
 
     return res.status(500).json({
       error: 'Unable to load Creator overview'
