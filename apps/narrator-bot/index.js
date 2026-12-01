@@ -26,11 +26,11 @@ const {
 const db = require('./lib/db');
 
 // BYROXIA OTP WORKER
-// Uses the existing Bleach WhatsApp connection.
+// Local copy: apps/narrator-bot/lib/byroxia-otp-worker.js
 const {
   startByroxiaOTPWorker,
   stopByroxiaOTPWorker
-} = require('../../lib/byroxia-otp-worker');
+} = require('./lib/byroxia-otp-worker');
 
 const ROLES = require('./lib/roles');
 const G = require('./lib/groups');
@@ -58,8 +58,6 @@ const { num, rnd, between } = require('./lib/util');
   'staff'
 ].forEach(f => require('./commands/' + f));
 
-// The old themed systems are removed.
-// The Bleach universe replaces them.
 require('./lib/legacy').apply();
 
 [
@@ -142,7 +140,6 @@ async function readStream(st) {
 }
 
 const seen = new Set();
-
 const SENT = new Map();
 
 const rec = (jid, r) => {
@@ -179,8 +176,6 @@ const sentLog = (jid, id) => {
 
 const ARCH = require('./lib/architect');
 const HUN = require('./lib/hunter');
-
-// ---- The Narrator's conversation engine ----
 
 let CONV = null;
 
@@ -762,7 +757,6 @@ async function startBot() {
       }
     }
 
-    // BLEACH BOT CONNECTED
     if (u.connection === 'open') {
       STATE.connected = true;
       STATE.qr = null;
@@ -771,13 +765,12 @@ async function startBot() {
 
       M.warm();
 
-      // Start Byroxia OTP delivery through the existing Bleach bot.
       try {
         startByroxiaOTPWorker(sock);
-        console.log('BYROXIA OTP WORKER STARTED');
+        console.log('[BYROXIA OTP] Delivery worker started');
       } catch (e) {
         console.log(
-          'BYROXIA OTP WORKER ERROR:',
+          '[BYROXIA OTP] Worker error:',
           e && e.stack || e
         );
       }
@@ -786,11 +779,10 @@ async function startBot() {
     if (u.connection === 'close') {
       STATE.connected = false;
 
-      // Stop OTP polling while the WhatsApp connection is offline.
       try {
         stopByroxiaOTPWorker();
       } catch (e) {
-        console.log('OTP WORKER STOP ERROR:', e.message);
+        console.log('[BYROXIA OTP] Stop error:', e.message);
       }
 
       const code =
@@ -854,7 +846,6 @@ async function startBot() {
     }
   });
 
-  // Every message is handled concurrently.
   sock.ev.on('messages.upsert', ev => {
     if (ev.type && ev.type !== 'notify') return;
 
@@ -887,7 +878,7 @@ async function startBot() {
         }
 
         const u = db.getUser(id, p.notify || p.name);
-        const h = HUN.of(u);
+        HUN.of(u);
 
         const BL = require('./lib/bleach');
 
@@ -995,103 +986,4 @@ async function startBot() {
 }
 
 // yt-dlp and Deno are installed and verified by Docker.
-// Avoid racing music requests with a boot-time self-update.
-
-process.on('uncaughtException', e => {
-  console.log('FATAL', e && e.stack || e);
-  process.exit(1);
-});
-
-process.on('unhandledRejection', e =>
-  console.log('UNHANDLED', e && e.message || e)
-);
-
-// Watchdog: restart if WhatsApp has been disconnected for 10 minutes.
-setInterval(() => {
-  if (STATE.connected) {
-    STATE.upAt = Date.now();
-  } else if (
-    Date.now() -
-    (STATE.upAt || (STATE.upAt = Date.now())) >
-    600000
-  ) {
-    console.log('WhatsApp has been offline for 10 minutes, restarting.');
-    process.exit(1);
-  }
-}, 30000).unref();
-
-setInterval(() => {
-  try {
-    if (!STATE.connected || !STATE.sock) return;
-
-    const gs = Object.keys(db.data.groups || {})
-      .filter(j =>
-        j.endsWith('@g.us') &&
-        db.data.groups[j].registered
-      );
-
-    const r = require('./lib/dungeons').tick(
-      gs,
-      j => (db.data.groups[j] && db.data.groups[j].name) || null
-    );
-
-    if (r) {
-      STATE.sock.sendMessage(r.jid, {
-        text: r.text
-      }).then(m => rec(r.jid, m)).catch(() => {});
-    }
-  } catch (e) {
-    console.log('DUNGEON TICK', e.message);
-  }
-}, 60000).unref();
-
-setInterval(() => {
-  try {
-    if (!STATE.connected || !STATE.sock) return;
-
-    ARCH.initiate(
-      Array.from(ARCH.state.active.keys())
-        .filter(j => j.endsWith('@g.us'))
-    ).forEach(o =>
-      STATE.sock.sendMessage(o.jid, {
-        text: o.text
-      }).then(r => rec(o.jid, r)).catch(() => {})
-    );
-  } catch (e) {}
-}, 10 * 60000).unref();
-
-setInterval(() => {
-  try {
-    if (!STATE.connected || !STATE.sock) return;
-
-    const gs = Object.keys(db.data.groups || {})
-      .filter(j =>
-        j.endsWith('@g.us') &&
-        db.data.groups[j].registered
-      );
-
-    (
-      require('./lib/extra').watTick(
-        gs,
-        j => (db.data.groups[j] && db.data.groups[j].name) || null
-      ) || []
-    ).forEach(o =>
-      STATE.sock.sendMessage(o.jid, {
-        text: o.text
-      }).then(m => rec(o.jid, m)).catch(() => {})
-    );
-  } catch (e) {
-    console.log('WAT TICK', e.message);
-  }
-}, 5 * 60000).unref();
-
-setTimeout(() =>
-  require('./lib/ai').selfTest().catch(() => {}),
-  4000
-);
-
-startBot().catch(e => {
-  console.log('START FAIL', e.message);
-  process.exit(1);
-});
-```
+// Avoid racing music
