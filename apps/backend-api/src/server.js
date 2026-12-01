@@ -3,9 +3,9 @@ require('dotenv').config();
 const express = require('express');
 const app = express();
 
-// Allow requests from the Byroxia dashboard.
 const DASHBOARD_ORIGIN = 'https://bleach-zangpektsu-1.onrender.com';
 
+// Dashboard CORS
 app.use((req, res, next) => {
   const origin = req.headers.origin;
 
@@ -14,6 +14,7 @@ app.use((req, res, next) => {
   }
 
   res.setHeader('Vary', 'Origin');
+
   res.setHeader(
     'Access-Control-Allow-Methods',
     'GET, POST, PUT, PATCH, DELETE, OPTIONS'
@@ -24,7 +25,6 @@ app.use((req, res, next) => {
     'Content-Type, Authorization'
   );
 
-  // Handle browser CORS preflight requests.
   if (req.method === 'OPTIONS') {
     return res.sendStatus(204);
   }
@@ -40,25 +40,32 @@ app.get('/health', (_req, res) => {
   });
 });
 
-// Webhooks are mounted before JSON parsing to preserve raw-body
-// handling if your webhook route requires it.
+// Webhooks must remain before JSON parsing
 app.use('/webhooks', require('./routes/webhook'));
 
+// JSON body parser
 app.use(express.json({ limit: '32kb' }));
+
+// Creator authentication
 app.use('/admin/auth', require('./routes/admin-auth'));
 
-// API routes
+// Protected Creator overview
+app.use('/admin/overview', require('./routes/admin-overview'));
+
+// Existing API routes
 app.use('/payments', require('./routes/payments'));
 app.use('/marketplace', require('./routes/marketplace'));
 
 // Error handler
 app.use((err, _req, res, _next) => {
-  console.error(err);
+  console.error('API error:', err.message);
+
   res.status(500).json({
     error: 'Internal server error'
   });
 });
 
+// Start server
 const port = Number(process.env.PORT || 3000);
 
 app.listen(port, () => {
