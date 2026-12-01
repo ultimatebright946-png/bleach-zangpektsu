@@ -55,7 +55,8 @@ app.use('/admin/overview', require('./routes/admin-overview'));
 // Existing API routes
 app.use('/payments', require('./routes/payments'));
 app.use('/marketplace', require('./routes/marketplace'));
-
+app.use('/auth/whatsapp', require('./routes/whatsapp-auth'));
+app.use(express.json());
 // Error handler
 app.use((err, _req, res, _next) => {
   console.error('API error:', err.message);
