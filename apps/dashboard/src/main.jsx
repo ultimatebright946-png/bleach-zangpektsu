@@ -14,7 +14,10 @@ import {
   ChevronRight,
   Server,
   RefreshCw,
-  LogOut
+  LogOut,
+  ShoppingBag,
+  TrendingUp,
+  Receipt
 } from 'lucide-react';
 
 import CreatorLogin from './CreatorLogin';
@@ -38,48 +41,96 @@ const nav = [
   ['Settings', Settings]
 ];
 
-const cards = [
-  {
-    label: 'Open reports',
-    value: '—',
-    note: 'Moderation API not connected',
-    icon: Flag
-  },
-  {
-    label: 'Active users',
-    value: '—',
-    note: 'User service not connected',
-    icon: Users
-  },
-  {
-    label: 'Pending tickets',
-    value: '—',
-    note: 'Support API not connected',
-    icon: Headset
-  },
-  {
-    label: 'Payment review',
-    value: '—',
-    note: 'Read-only overview',
-    icon: Wallet
+function formatNumber(value) {
+  const number = Number(value);
+
+  if (!Number.isFinite(number)) {
+    return '0';
   }
-];
+
+  return number.toLocaleString('en-NG');
+}
+
+function formatNaira(value) {
+  const number = Number(value);
+
+  if (!Number.isFinite(number)) {
+    return '₦0';
+  }
+
+  return `₦${number.toLocaleString('en-NG', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2
+  })}`;
+}
+
+function formatDate(value) {
+  if (!value) return '—';
+
+  const date = new Date(value);
+
+  if (Number.isNaN(date.getTime())) {
+    return '—';
+  }
+
+  return date.toLocaleString('en-NG', {
+    dateStyle: 'medium',
+    timeStyle: 'short'
+  });
+}
+
+function StatusBadge({ status }) {
+  const value = String(status || 'unknown').toLowerCase();
+
+  const color =
+    value === 'success' ||
+    value === 'completed' ||
+    value === 'paid'
+      ? 'd0'
+      : value === 'pending'
+      ? 'd1'
+      : 'd2';
+
+  return (
+    <span className="scope">
+      <span className={`dot ${color}`} />
+      {String(status || 'Unknown').toUpperCase()}
+    </span>
+  );
+}
 
 function App() {
-  const [authenticated, setAuthenticated] = React.useState(false);
-  const [authChecking, setAuthChecking] = React.useState(true);
+  const [authenticated, setAuthenticated] =
+    React.useState(false);
+
+  const [authChecking, setAuthChecking] =
+    React.useState(true);
+
   const [creator, setCreator] = React.useState(null);
 
-  const [active, setActive] = React.useState('Overview');
+  const [active, setActive] =
+    React.useState('Overview');
 
-  const [apiStatus, setApiStatus] = React.useState({
-    state: 'checking',
-    message: 'Checking backend connection...'
-  });
+  const [apiStatus, setApiStatus] =
+    React.useState({
+      state: 'checking',
+      message: 'Checking backend connection...'
+    });
 
   const [apiInfo, setApiInfo] = React.useState(null);
 
-  // Verify the saved Creator session when the dashboard opens.
+  const [overview, setOverview] = React.useState(null);
+
+  const [overviewStatus, setOverviewStatus] =
+    React.useState({
+      state: 'loading',
+      message: 'Waiting for the overview API...'
+    });
+
+  const [refreshing, setRefreshing] =
+    React.useState(false);
+
+  // Verify the saved Creator session.
   React.useEffect(() => {
     let cancelled = false;
 
@@ -96,18 +147,21 @@ function App() {
       }
 
       try {
-        const response = await fetch(`${API_URL}/admin/auth/me`, {
-          method: 'GET',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            Accept: 'application/json'
+        const response = await fetch(
+          `${API_URL}/admin/auth/me`,
+          {
+            method: 'GET',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              Accept: 'application/json'
+            }
           }
-        });
+        );
 
         const data = await response.json();
 
         if (!response.ok || !data.authenticated) {
-          throw new Error('Session expired');
+          throw new Error('Creator session expired');
         }
 
         if (!cancelled) {
@@ -115,7 +169,10 @@ function App() {
           setAuthenticated(true);
         }
       } catch (error) {
-        console.warn('Creator session verification failed:', error);
+        console.warn(
+          'Creator session verification failed:',
+          error
+        );
 
         sessionStorage.removeItem(TOKEN_KEY);
 
@@ -137,26 +194,29 @@ function App() {
     };
   }, []);
 
-  // Called by CreatorLogin after successful authentication.
+  // Called by CreatorLogin after successful login.
   function handleLogin(creatorData) {
-    setCreator(creatorData || {
-      role: 'creator',
-      name: 'Byroxia Creator'
-    });
+    setCreator(
+      creatorData || {
+        role: 'creator',
+        name: 'Byroxia Creator'
+      }
+    );
 
     setAuthenticated(true);
   }
 
-  // End the current Creator session.
+  // Logout and remove the current session token.
   function handleLogout() {
     sessionStorage.removeItem(TOKEN_KEY);
 
     setAuthenticated(false);
     setCreator(null);
+    setOverview(null);
     setActive('Overview');
   }
 
-  // Backend health check.
+  // Check backend health.
   const checkAPI = React.useCallback(async () => {
     setApiStatus({
       state: 'checking',
@@ -180,9 +240,7 @@ function App() {
       const data = await response.json();
 
       if (data.ok !== true) {
-        throw new Error(
-          'Backend health check did not confirm success'
-        );
+        throw new Error('Health check was unsuccessful');
       }
 
       setApiInfo(data);
@@ -192,27 +250,113 @@ function App() {
         message: 'Backend API is online'
       });
     } catch (error) {
-      console.error('Byroxia API connection error:', error);
+      console.error('Backend health error:', error);
 
       setApiInfo(null);
 
       setApiStatus({
         state: 'offline',
         message:
-          'Could not connect. The backend may be waking up or unavailable.'
+          'Backend is waking up or currently unavailable.'
       });
     }
   }, []);
 
+  // Load Creator overview using the authenticated token.
+  const loadOverview = React.useCallback(async () => {
+    const token = sessionStorage.getItem(TOKEN_KEY);
+
+    if (!token) {
+      setOverviewStatus({
+        state: 'error',
+        message: 'Creator session missing. Please log in again.'
+      });
+
+      return;
+    }
+
+    setOverviewStatus({
+      state: 'loading',
+      message: 'Loading payments and marketplace data...'
+    });
+
+    try {
+      const response = await fetch(
+        `${API_URL}/admin/overview`,
+        {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: 'application/json'
+          }
+        }
+      );
+
+      const data = await response.json();
+
+      if (response.status === 401 ||
+          response.status === 403) {
+        sessionStorage.removeItem(TOKEN_KEY);
+
+        setAuthenticated(false);
+        setCreator(null);
+        setOverview(null);
+
+        throw new Error(
+          'Your Creator session expired. Please log in again.'
+        );
+      }
+
+      if (!response.ok || data.success !== true) {
+        throw new Error(
+          data.error ||
+          `Overview API returned HTTP ${response.status}`
+        );
+      }
+
+      setOverview(data.overview || null);
+
+      setOverviewStatus({
+        state: 'loaded',
+        message: 'Creator overview updated successfully'
+      });
+    } catch (error) {
+      console.error('Creator overview error:', error);
+
+      setOverviewStatus({
+        state: 'error',
+        message:
+          error.message ||
+          'Could not load Creator overview.'
+      });
+    }
+  }, []);
+
+  // Load data after authentication and refresh periodically.
   React.useEffect(() => {
     if (!authenticated) return;
 
     checkAPI();
+    loadOverview();
 
-    const timer = setInterval(checkAPI, 60000);
+    const timer = setInterval(() => {
+      checkAPI();
+      loadOverview();
+    }, 60000);
 
     return () => clearInterval(timer);
-  }, [authenticated, checkAPI]);
+  }, [authenticated, checkAPI, loadOverview]);
+
+  async function refreshDashboard() {
+    setRefreshing(true);
+
+    await Promise.allSettled([
+      checkAPI(),
+      loadOverview()
+    ]);
+
+    setRefreshing(false);
+  }
 
   // Session verification screen.
   if (authChecking) {
@@ -235,10 +379,44 @@ function App() {
     );
   }
 
-  // Do not render the dashboard without authentication.
+  // Never show the dashboard without authentication.
   if (!authenticated) {
     return <CreatorLogin onLogin={handleLogin} />;
   }
+
+  const paymentData = overview?.payments || {};
+  const marketplaceData = overview?.marketplace || {};
+
+  const cards = [
+    {
+      label: 'Total payments',
+      value: formatNumber(paymentData.total),
+      note: `${formatNumber(paymentData.successful)} successful`,
+      icon: Receipt
+    },
+    {
+      label: 'NGN received',
+      value: formatNaira(
+        paymentData.successful_amount_ngn
+      ),
+      note: 'Successful payments only',
+      icon: Wallet
+    },
+    {
+      label: 'BTG sold',
+      value: formatNumber(paymentData.successful_btg),
+      note: 'From successful payments',
+      icon: TrendingUp
+    },
+    {
+      label: 'Marketplace orders',
+      value: formatNumber(marketplaceData.total_orders),
+      note: `${formatNumber(
+        marketplaceData.active_products
+      )} active products`,
+      icon: ShoppingBag
+    }
+  ];
 
   return (
     <div className="layout">
@@ -303,7 +481,10 @@ function App() {
               <Search size={18} />
             </button>
 
-            <button className="iconbtn" title="Notifications">
+            <button
+              className="iconbtn"
+              title="Notifications"
+            >
               <Bell size={18} />
             </button>
 
@@ -335,7 +516,7 @@ function App() {
           </div>
         </section>
 
-        {/* Backend connection status */}
+        {/* Backend connection */}
         <section
           className="panel"
           style={{ marginBottom: '24px' }}
@@ -360,17 +541,16 @@ function App() {
 
             <button
               className="iconbtn"
-              onClick={checkAPI}
-              title="Check connection again"
-              disabled={apiStatus.state === 'checking'}
+              onClick={refreshDashboard}
+              title="Refresh dashboard"
+              disabled={refreshing}
             >
               <RefreshCw
                 size={18}
                 style={{
-                  animation:
-                    apiStatus.state === 'checking'
-                      ? 'spin 1s linear infinite'
-                      : 'none'
+                  animation: refreshing
+                    ? 'spin 1s linear infinite'
+                    : 'none'
                 }}
               />
             </button>
@@ -418,9 +598,17 @@ function App() {
               </span>
             </div>
           )}
+
+          <div className="role">
+            <span>Overview API</span>
+
+            <span className="scope">
+              {overviewStatus.message}
+            </span>
+          </div>
         </section>
 
-        {/* Dashboard overview cards */}
+        {/* Live overview cards */}
         <section className="cards">
           {cards.map(
             ({ label, value, note, icon: Icon }) => (
@@ -430,7 +618,12 @@ function App() {
                   <Icon size={19} />
                 </div>
 
-                <strong>{value}</strong>
+                <strong>
+                  {overviewStatus.state === 'loading' &&
+                  !overview
+                    ? '...'
+                    : value}
+                </strong>
 
                 <small>{note}</small>
               </article>
@@ -438,7 +631,197 @@ function App() {
           )}
         </section>
 
-        <section className="grid">
+        {/* Recent payments */}
+        <section className="panel" style={{ marginTop: '24px' }}>
+          <div className="panelhead">
+            <div>
+              <h2>Recent payments</h2>
+              <p>Latest payment records · read only</p>
+            </div>
+
+            <span className="badge">PAYMENTS</span>
+          </div>
+
+          {overview?.recentPayments?.length > 0 ? (
+            <div style={{ overflowX: 'auto' }}>
+              <table
+                style={{
+                  width: '100%',
+                  borderCollapse: 'collapse',
+                  textAlign: 'left'
+                }}
+              >
+                <thead>
+                  <tr>
+                    {[
+                      'Reference',
+                      'Amount',
+                      'BTG',
+                      'Status',
+                      'Date'
+                    ].map((heading) => (
+                      <th
+                        key={heading}
+                        style={{
+                          padding: '12px 10px',
+                          opacity: 0.7,
+                          fontSize: '12px'
+                        }}
+                      >
+                        {heading}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+
+                <tbody>
+                  {overview.recentPayments.map(
+                    (payment, index) => (
+                      <tr key={
+                        payment.provider_reference ||
+                        `payment-${index}`
+                      }>
+                        <td style={{ padding: '12px 10px' }}>
+                          {payment.provider_reference || '—'}
+                        </td>
+
+                        <td style={{ padding: '12px 10px' }}>
+                          {formatNaira(payment.amount_ngn)}
+                        </td>
+
+                        <td style={{ padding: '12px 10px' }}>
+                          {formatNumber(payment.btg_amount)}
+                        </td>
+
+                        <td style={{ padding: '12px 10px' }}>
+                          <StatusBadge status={payment.status} />
+                        </td>
+
+                        <td style={{ padding: '12px 10px' }}>
+                          {formatDate(payment.created_at)}
+                        </td>
+                      </tr>
+                    )
+                  )}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="empty">
+              <Wallet size={28} />
+
+              <b>
+                {overviewStatus.state === 'loading'
+                  ? 'Loading payments...'
+                  : 'No payment records to display'}
+              </b>
+
+              <span>
+                {overviewStatus.state === 'error'
+                  ? overviewStatus.message
+                  : 'Payment records will appear here when available.'}
+              </span>
+            </div>
+          )}
+        </section>
+
+        {/* Recent marketplace orders */}
+        <section className="panel" style={{ marginTop: '24px' }}>
+          <div className="panelhead">
+            <div>
+              <h2>Marketplace orders</h2>
+              <p>Recent orders · read only</p>
+            </div>
+
+            <span className="badge">MARKETPLACE</span>
+          </div>
+
+          {overview?.recentOrders?.length > 0 ? (
+            <div style={{ overflowX: 'auto' }}>
+              <table
+                style={{
+                  width: '100%',
+                  borderCollapse: 'collapse',
+                  textAlign: 'left'
+                }}
+              >
+                <thead>
+                  <tr>
+                    {[
+                      'Order',
+                      'User ID',
+                      'Product',
+                      'Quantity',
+                      'Total BTG',
+                      'Status'
+                    ].map((heading) => (
+                      <th
+                        key={heading}
+                        style={{
+                          padding: '12px 10px',
+                          opacity: 0.7,
+                          fontSize: '12px'
+                        }}
+                      >
+                        {heading}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+
+                <tbody>
+                  {overview.recentOrders.map(
+                    (order, index) => (
+                      <tr key={order.id || `order-${index}`}>
+                        <td style={{ padding: '12px 10px' }}>
+                          #{order.id || '—'}
+                        </td>
+
+                        <td style={{ padding: '12px 10px' }}>
+                          {order.user_id || '—'}
+                        </td>
+
+                        <td style={{ padding: '12px 10px' }}>
+                          {order.product_id || '—'}
+                        </td>
+
+                        <td style={{ padding: '12px 10px' }}>
+                          {formatNumber(order.quantity)}
+                        </td>
+
+                        <td style={{ padding: '12px 10px' }}>
+                          {formatNumber(order.total_btg)}
+                        </td>
+
+                        <td style={{ padding: '12px 10px' }}>
+                          <StatusBadge status={order.status} />
+                        </td>
+                      </tr>
+                    )
+                  )}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="empty">
+              <ShoppingBag size={28} />
+
+              <b>
+                {overviewStatus.state === 'loading'
+                  ? 'Loading marketplace orders...'
+                  : 'No marketplace orders to display'}
+              </b>
+
+              <span>
+                {overviewStatus.state === 'error'
+                  ? overviewStatus.message
+                  : 'Orders will appear here when available.'}
+              </span>
+            </div>
+          )}
+        </section>
+
+        <section className="grid" style={{ marginTop: '24px' }}>
           <article className="panel">
             <div className="panelhead">
               <div>
@@ -496,7 +879,7 @@ function App() {
           BYROXIA × THE NARRATOR
 
           <span>
-            Creator authenticated · Backend connection enabled
+            Creator authenticated · Read-only overview
           </span>
         </footer>
       </main>
